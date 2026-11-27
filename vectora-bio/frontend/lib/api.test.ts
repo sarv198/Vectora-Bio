@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, api, buildQuery, parseApiError } from "@/lib/api";
+import { ApiError, api, buildQuery, parseApiError, retryPolicy } from "@/lib/api";
+import { isApiWaking } from "@/lib/apiStatus";
+import { createLimiter } from "@/lib/limiter";
 import { formatSigned, optionalNumber, splitLabels, topPercent } from "@/lib/format";
 
 describe("parseApiError", () => {
@@ -36,7 +38,43 @@ describe("buildQuery", () => {
 });
 
 describe("api client", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  const defaults = [...retryPolicy.delaysMs];
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    retryPolicy.delaysMs = [...defaults];
+  });
+
+  it("retries gateway errors while the host wakes, then succeeds", async () => {
+    retryPolicy.delaysMs = [0, 0, 0, 0];
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }))
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockResolvedValueOnce(new Response("Too Many Requests", { status: 429 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.health()).resolves.toMatchObject({ status: "ok" });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(isApiWaking()).toBe(false);
+  });
+
+  it("does not retry the API's own errors", async () => {
+    retryPolicy.delaysMs = [0, 0, 0];
+    const body = { error: "data_not_loaded", message: "Load the data.", details: {} };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.health()).rejects.toMatchObject({ status: 503, code: "data_not_loaded" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends GET requests without a JSON content type (no CORS preflight)", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify([]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.listPlates();
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/plates");
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
+  });
 
   it("throws ApiError with the parsed body on non-2xx", async () => {
     vi.stubGlobal(
@@ -46,7 +84,8 @@ describe("api client", () => {
     await expect(api.getCompound("X")).rejects.toMatchObject({ status: 404, code: "not_found" });
   });
 
-  it("reports network failures", async () => {
+  it("reports network failures once retries run out", async () => {
+    retryPolicy.delaysMs = [0];
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -93,5 +132,21 @@ describe("annotation helpers", () => {
     expect(topPercent(50)).toBe("Top 50%");
     expect(topPercent(100)).toBe("Top 0.1%");
     expect(topPercent(null)).toBe("n/a");
+  });
+});
+
+describe("limiter", () => {
+  it("runs at most N tasks at once, in order, and releases safely", () => {
+    const acquire = createLimiter(2);
+    const started: number[] = [];
+    const releases = [1, 2, 3, 4].map((n) => acquire(() => started.push(n)));
+    expect(started).toEqual([1, 2]);
+    releases[0]();
+    releases[0](); // releasing twice is harmless
+    expect(started).toEqual([1, 2, 3]);
+    releases[3](); // leaves the queue before starting
+    releases[1]();
+    expect(started).toEqual([1, 2, 3]);
+    releases[2]();
   });
 });

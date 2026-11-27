@@ -15,6 +15,7 @@ Nothing secret is copied: .env stays local and the database URL is set on the ho
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -60,6 +61,24 @@ def main() -> int:
 
     shutil.copytree(processed, BUILD / "data" / "processed", ignore=shutil.ignore_patterns(".gitkeep"))
 
+    # Answers precomputed by scripts/precompute_api.py (optional, but they make the API fast).
+    precomputed = PROJECT / "data" / "precomputed"
+    target = BUILD / "data" / "precomputed"
+    manifest = precomputed / "manifest.json"
+    if manifest.is_file():
+        built_from = json.loads(manifest.read_text()).get("data")
+        current = {
+            p.relative_to(processed).as_posix(): p.stat().st_size for p in sorted(processed.rglob("*.parquet"))
+        }
+        if built_from != current:
+            print("WARNING: data/precomputed was built from different data; rerun scripts/precompute_api.py.")
+        shutil.copytree(precomputed, target)
+        info = json.loads(manifest.read_text())
+        print(f"Included {info.get('entries')} precomputed answers ({info.get('bytes', 0) / 1e6:.1f} MB)")
+    else:
+        target.mkdir(parents=True)
+        print("WARNING: no data/precomputed; the API will compute every answer live. Run scripts/precompute_api.py.")
+
     leaked = [p for p in BUILD.rglob(".env*")]
     if leaked:
         print("Refusing to continue: found environment files in the build:", *leaked, sep="\n  ")
@@ -69,7 +88,7 @@ def main() -> int:
     mb = folder_size(BUILD) / 1e6
     print(f"Staged {BUILD} ({mb:.1f} MB)")
     folder = BUILD.relative_to(PROJECT).as_posix()
-    print("Build and push with:")
+    print("Build and push with (run scripts/precompute_api.py first to include fast answers):")
     print(f"  docker build -t <dockerhub-user>/cellscope-api:latest {folder}")
     print("  docker push <dockerhub-user>/cellscope-api:latest")
     return 0

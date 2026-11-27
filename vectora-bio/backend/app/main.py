@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import anyio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import compounds, evaluation, genes, health, images, moa, plates, profiles, rescue, similarity, targets
@@ -72,7 +73,11 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
+        max_age=7200,  # browsers may reuse a CORS preflight answer for 2 hours
     )
+    # Compress JSON answers (phenotype maps and result tables shrink several-fold). Precomputed
+    # answers are already gzipped and pass through untouched.
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
     register_exception_handlers(app)
 
     app.include_router(health.router, prefix="/api", tags=["health"])

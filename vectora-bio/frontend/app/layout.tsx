@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 
+import { ApiWakeNotice } from "@/components/ApiWakeNotice";
 import { Sidebar } from "@/components/Sidebar";
 import { THEME_INIT_SCRIPT } from "@/components/ThemeToggle";
 
@@ -25,7 +26,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <div className="flex min-h-screen flex-col md:flex-row">
           <Sidebar />
           <main className="min-w-0 flex-1 px-5 pt-8 pb-24 sm:px-8 md:px-12 md:pt-12">
-            <div className="mx-auto max-w-[1200px]">{children}</div>
+            <div className="mx-auto max-w-[1200px]">
+              <ApiWakeNotice />
+              {children}
+            </div>
           </main>
         </div>
       </body>

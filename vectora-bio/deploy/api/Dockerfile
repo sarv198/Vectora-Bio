@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY --chown=user backend backend
 COPY --chown=user data/processed data/processed
+COPY --chown=user data/precomputed data/precomputed
 
 USER user
 
@@ -30,6 +31,8 @@ USER user
 #   CELL_IMAGE_RENDER_CACHE / CELL_IMAGE_TILE_CACHE  rendered images kept in memory.
 #   REQUEST_THREADS=8             requests processed at once; the rest queue, so a burst on
 #                                 the slow free CPU cannot pile up memory.
+#   PRECOMPUTED_DIR               default answers computed at build time (scripts/precompute_api.py)
+#                                 and served from files instead of computing on the slow CPU.
 ENV DATA_PROCESSED_DIR=/app/data/processed \
     DATA_RAW_DIR=/tmp/cellscope-raw \
     ENVIRONMENT=production \
@@ -40,7 +43,7 @@ ENV DATA_PROCESSED_DIR=/app/data/processed \
     CELL_IMAGE_CACHE_MB=256 \
     CELL_IMAGE_RENDER_CACHE=40 \
     CELL_IMAGE_TILE_CACHE=96 \
-    REQUEST_THREADS=8
+    REQUEST_THREADS=8     PRECOMPUTED_DIR=/app/data/precomputed
 
 WORKDIR /app/backend
 # Render sets PORT (10000 by default).

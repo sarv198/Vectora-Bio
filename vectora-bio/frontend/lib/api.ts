@@ -1,3 +1,4 @@
+import { setApiWaking } from "@/lib/apiStatus";
 import type {
   AnalysisResponse,
   Compound,
@@ -20,7 +21,28 @@ import type {
   TargetPrioritizationRequest,
 } from "@/lib/types";
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "");
+/**
+ * Where the FastAPI backend runs. The browser never calls it directly: this site proxies /api/*
+ * to it (next.config.ts), so requests stay on one origin (no CORS preflights) and the CDN in
+ * front of the site can cache the API answers the backend marks cacheable.
+ */
+export const API_ORIGIN = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "");
+
+/** Base of every API request: this site's own /api path. */
+export const API_BASE_URL = "";
+
+/**
+ * Retry schedule for requests that fail before reaching the API: dropped connections, throttling
+ * (429) and gateway errors (502, 504, or a 503 that is not the API's own error) while the host
+ * wakes from sleep or restarts. About 50 s in total, enough for a cold start. Exported so tests can shorten it.
+ */
+export const retryPolicy = { delaysMs: [1500, 3000, 6000, 10000, 14000, 16000], attemptTimeoutMs: 90000 };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isApiErrorBody(body: unknown): boolean {
+  return !!body && typeof body === "object" && typeof (body as Record<string, unknown>).error === "string";
+}
 
 /** An error from the API, normalized from `{error, message, details}` or FastAPI's 422 body. */
 export class ApiError extends Error {
@@ -71,20 +93,52 @@ export function parseApiError(status: number, body: unknown): ApiError {
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      headers: { "Content-Type": "application/json", ...init?.headers },
-    });
-  } catch {
-    throw new ApiError(0, "network_error", `Cannot reach the API at ${API_BASE_URL}. Is the backend running?`);
+  const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
+  if (init?.body !== undefined) headers["Content-Type"] = "application/json";
+
+  for (let attempt = 0; ; attempt++) {
+    const retriesLeft = attempt < retryPolicy.delaysMs.length;
+    let response: Response | null = null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), retryPolicy.attemptTimeoutMs);
+    try {
+      response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, signal: init?.signal ?? controller.signal });
+    } catch (error) {
+      if (init?.signal?.aborted) throw error;
+      response = null;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (response === null) {
+      if (retriesLeft) {
+        setApiWaking(true);
+        await sleep(retryPolicy.delaysMs[attempt]);
+        continue;
+      }
+      setApiWaking(false);
+      throw new ApiError(0, "network_error", "Cannot reach the API. It may be starting up; try again in a minute.");
+    }
+
+    const body: unknown = await response.json().catch(() => null);
+    // 429 too: the host throttles requests while it starts up.
+    const gateway =
+      response.status === 429 ||
+      response.status === 502 ||
+      response.status === 504 ||
+      // 500/503 without the API's own error body come from the proxy, not the API.
+      ((response.status === 500 || response.status === 503) && !isApiErrorBody(body));
+    if (gateway && retriesLeft) {
+      setApiWaking(true);
+      await sleep(retryPolicy.delaysMs[attempt]);
+      continue;
+    }
+    setApiWaking(false);
+    if (!response.ok) {
+      throw parseApiError(response.status, body);
+    }
+    return body as T;
   }
-  const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw parseApiError(response.status, body);
-  }
-  return body as T;
 }
 
 type QueryValue = string | number | boolean | null | undefined;

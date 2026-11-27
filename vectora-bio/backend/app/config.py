@@ -70,6 +70,11 @@ class Settings(BaseSettings):
     # Threads serving blocking requests at once; further requests wait their turn. Fewer threads
     # bound peak memory on a small instance, where a slow CPU otherwise lets requests pile up.
     request_threads: int = Field(default=40, ge=1, le=200)
+    # Answers to the site's default requests, computed at build time by scripts/precompute_api.py
+    # and served instead of recomputing (see app/services/precomputed.py). Unset locally.
+    precomputed_dir: Path | None = None
+    # Set only by the precompute script: record each successful answer into this directory.
+    precompute_record_dir: Path | None = None
 
     @property
     def cors_origin_list(self) -> list[str]:

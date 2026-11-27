@@ -28,6 +28,7 @@ next-env.d.ts
 data/raw/*
 !data/raw/.gitkeep
 data/processed/*
+data/precomputed/
 !data/processed/.gitkeep
 *.parquet
 *.csv.gz

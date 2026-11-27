@@ -53,4 +53,10 @@ def well_image(
         reference_well=ref,
         grayscale=grayscale,
     )
-    return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
+    # A URL always renders the same pixels for a given dataset: browsers keep it a week, the CDN
+    # in front of the API (Vercel, when the site proxies /api) a month.
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=604800", "CDN-Cache-Control": "public, max-age=2592000"},
+    )

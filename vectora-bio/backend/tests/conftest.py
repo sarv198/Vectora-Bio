@@ -12,13 +12,14 @@ from app.db.session import get_engine, get_session_factory
 from app.pipeline.import_metadata import import_metadata
 from app.pipeline.import_profiles import import_profiles
 from app.schemas.common import ProfileType
+from app.services.precomputed import get_precomputed
 from tests import synthetic
 
 
 def _clear_caches() -> None:
     if get_engine.cache_info().currsize:
         get_engine().dispose()
-    for cached in (get_settings, get_engine, get_session_factory, get_profile_store):
+    for cached in (get_settings, get_engine, get_session_factory, get_profile_store, get_precomputed):
         cached.cache_clear()
 
 

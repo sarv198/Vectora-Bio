@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ApiErrorNotice } from "@/components/ApiErrorNotice";
 import { Crosshairs, Dots, LoadingState, MetaLine, Metrics, Mono, Section, Status } from "@/components/ui";
-import { API_BASE_URL, api, wellImageUrl } from "@/lib/api";
+import { API_ORIGIN, api, wellImageUrl } from "@/lib/api";
 import { formatCount, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 
@@ -305,7 +305,9 @@ export default function OverviewPage() {
                 </div>
                 <div className="flex items-center justify-between gap-4 py-2.5">
                   <dt className="eyebrow">Endpoint</dt>
-                  <dd className="truncate font-mono text-[12px] text-ink-3">{API_BASE_URL}</dd>
+                  <dd className="truncate font-mono text-[12px] text-ink-3" title="Proxied through this site at /api">
+                    {API_ORIGIN}
+                  </dd>
                 </div>
               </dl>
             </Section>

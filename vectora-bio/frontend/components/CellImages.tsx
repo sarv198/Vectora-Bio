@@ -1,10 +1,11 @@
 "use client";
 
 import { Clock, ImageOff, Loader2, Maximize2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { InfoTip, MetaLine, Segmented, Select } from "@/components/ui";
 import { wellImageUrl } from "@/lib/api";
+import { acquireImageSlot } from "@/lib/limiter";
 
 /** Stain channels in display order, with the pseudo-colours the backend blends them in. */
 export const CHANNELS: { key: string; short: string; stain: string; color: string }[] = [
@@ -137,21 +138,48 @@ export function CellImage({
   const [state, setState] = useState<LoadState>("loading");
   const [message, setMessage] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
+  const [granted, setGranted] = useState(false);
+  // Retries of this image after a gateway error (host waking or restarting); reset per image.
+  const [retry, setRetry] = useState({ src, n: 0 });
+  const attempt = retry.src === src ? retry.n : 0;
+  const release = useRef<() => void>(() => {});
+  const imageUrl = attempt ? `${src}&retry=${attempt}` : src;
 
   useEffect(() => {
     setState("loading");
     setMessage(null);
     setSlow(false);
+    setGranted(false);
     const timer = window.setTimeout(() => setSlow(true), 8000);
-    return () => window.clearTimeout(timer);
-  }, [src]);
+    // Wait for one of the few concurrent image slots (see lib/limiter.ts).
+    const done = acquireImageSlot(() => setGranted(true));
+    release.current = done;
+    return () => {
+      window.clearTimeout(timer);
+      done();
+    };
+  }, [src, attempt]);
 
   const onError = () => {
-    setState("error");
-    fetch(src)
-      .then((response) => response.json())
-      .then((body: { message?: string }) => setMessage(body.message ?? null))
-      .catch(() => setMessage("The API could not be reached."));
+    release.current();
+    fetch(imageUrl)
+      .then(async (response) => ({ status: response.status, body: await response.json().catch(() => null) }))
+      .catch(() => ({ status: 0, body: null }))
+      .then(({ status, body }: { status: number; body: { error?: string; message?: string } | null }) => {
+        const transient =
+          status === 0 ||
+          status === 200 ||
+          status === 429 ||
+          status === 502 ||
+          status === 504 ||
+          ((status === 500 || status === 503) && !body?.error);
+        if (transient && attempt < 3) {
+          window.setTimeout(() => setRetry({ src, n: attempt + 1 }), 2000 * (attempt + 1));
+          return;
+        }
+        setState("error");
+        setMessage(body?.message ?? (status === 0 ? "The API could not be reached." : null));
+      });
   };
 
   return (
@@ -159,13 +187,15 @@ export function CellImage({
       <div className="group scanlines relative aspect-square w-full overflow-hidden bg-viewer">
         {/* eslint-disable-next-line @next/next/no-img-element -- rendered by the API, not a static asset */}
         <img
-          key={src}
-          src={src}
+          key={imageUrl}
+          src={granted ? imageUrl : undefined}
           alt={`${caption}: ${grayscale ? channels[0] : channels.join(" + ")}, plate ${plate} well ${well} field ${field}`}
-          loading="lazy"
           decoding="async"
           className={`h-full w-full object-contain ${state === "loaded" ? "" : "invisible"}`}
-          onLoad={() => setState("loaded")}
+          onLoad={() => {
+            release.current();
+            setState("loaded");
+          }}
           onError={onError}
         />
         {state === "loading" && (
