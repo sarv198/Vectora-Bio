@@ -1,0 +1,3 @@
+# Python dependencies of the image function (api/images.py), installed by Vercel.
+numpy>=1.26,<3
+pillow>=10.4,<13

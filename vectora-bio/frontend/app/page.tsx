@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ApiErrorNotice } from "@/components/ApiErrorNotice";
 import { Crosshairs, Dots, LoadingState, MetaLine, Metrics, Mono, Section, Status } from "@/components/ui";
-import { API_ORIGIN, api, wellImageUrl } from "@/lib/api";
+import { api, wellImageUrl } from "@/lib/api";
 import { formatCount, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 
@@ -280,34 +280,26 @@ export default function OverviewPage() {
           </div>
 
           <div className="max-w-2xl">
-            <Section title="Service">
+            <Section title="How this site runs">
               <dl className="divide-y divide-line text-[13.5px]">
                 <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="eyebrow">API</dt>
+                  <dt className="eyebrow">Analyses</dt>
                   <dd>
-                    <Status tone={data.status === "ok" ? "ok" : "warn"}>
-                      {data.status === "ok" ? "Healthy" : "Degraded"} · v{data.version}
+                    <Status tone="ok">
+                      Precomputed for {formatCount(data.database.compound_count)} compounds and{" "}
+                      {formatCount(data.database.genetic_perturbation_count)} reagents
                     </Status>
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="eyebrow">Database</dt>
+                  <dt className="eyebrow">Cell images</dt>
                   <dd>
-                    {data.database.status === "ok" ? (
-                      <Status tone="ok">
-                        {data.database.dialect}: {formatCount(data.database.compound_count)} compounds,{" "}
-                        {formatCount(data.database.genetic_perturbation_count)} reagents
-                      </Status>
-                    ) : (
-                      <Status tone="danger">{data.database.message ?? "Unavailable"}</Status>
-                    )}
+                    <Status tone="ok">Rendered on demand from the Cell Painting Gallery</Status>
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="eyebrow">Endpoint</dt>
-                  <dd className="truncate font-mono text-[12px] text-ink-3" title="Proxied through this site at /api">
-                    {API_ORIGIN}
-                  </dd>
+                  <dt className="eyebrow">Data built</dt>
+                  <dd className="font-mono text-[12px] text-ink-3">{data.version.slice(0, 10)}</dd>
                 </div>
               </dl>
             </Section>

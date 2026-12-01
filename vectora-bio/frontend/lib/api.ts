@@ -1,8 +1,12 @@
-import { setApiWaking } from "@/lib/apiStatus";
+import { ApiError, parseApiError } from "@/lib/apiError";
+import { compareProfiles } from "@/lib/compare";
+import { PRESETS, variantKey } from "@/lib/presets";
+import { readJson, safeName } from "@/lib/staticData";
 import type {
   AnalysisResponse,
   Compound,
   CompoundDetail,
+  DatasetStatus,
   EvaluationListResponse,
   EvaluationRunRequest,
   EvaluationRunResponse,
@@ -13,7 +17,6 @@ import type {
   Page,
   PlateLayout,
   PlateSummary,
-  ProfileComparison,
   ProfileOverview,
   RescueSearchRequest,
   SimilarityRequest,
@@ -21,124 +24,207 @@ import type {
   TargetPrioritizationRequest,
 } from "@/lib/types";
 
-/**
- * Where the FastAPI backend runs. The browser never calls it directly: this site proxies /api/*
- * to it (next.config.ts), so requests stay on one origin (no CORS preflights) and the CDN in
- * front of the site can cache the API answers the backend marks cacheable.
- */
-export const API_ORIGIN = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "");
-
-/** Base of every API request: this site's own /api path. */
-export const API_BASE_URL = "";
+export { ApiError, parseApiError };
 
 /**
- * Retry schedule for requests that fail before reaching the API: dropped connections, throttling
- * (429) and gateway errors (502, 504, or a 503 that is not the API's own error) while the host
- * wakes from sleep or restarts. About 50 s in total, enough for a cold start. Exported so tests can shorten it.
+ * The site's data. Everything is precomputed by scripts/export_static.py and served as static
+ * files from /data, so there is no API server: analyses at the preset parameters
+ * (lib/presets.json), profile overviews, plate layouts, search and benchmarks are read from
+ * files, comparisons are computed in the browser (lib/compare.ts), and cell images are rendered
+ * on demand by the image function (api/images.py). The function names and return types are
+ * those of the former REST API, so pages did not change.
  */
-export const retryPolicy = { delaysMs: [1500, 3000, 6000, 10000, 14000, 16000], attemptTimeoutMs: 90000 };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function isApiErrorBody(body: unknown): boolean {
-  return !!body && typeof body === "object" && typeof (body as Record<string, unknown>).error === "string";
+interface Meta {
+  built: string;
+  datasets: DatasetStatus[];
+  counts: { compounds: number; genetic: number; plates: number; wells: number };
 }
 
-/** An error from the API, normalized from `{error, message, details}` or FastAPI's 422 body. */
-export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-    public readonly details: Record<string, unknown> = {},
-  ) {
-    super(message);
-    this.name = "ApiError";
-  }
+type Stored<T> = T | { error_status: number };
 
-  get missingDatasets(): string[] {
-    const value = this.details.missing_datasets;
-    return Array.isArray(value) ? value.map(String) : [];
-  }
-
-  get hint(): string | null {
-    return typeof this.details.hint === "string" ? this.details.hint : null;
-  }
+interface CompoundBundle {
+  detail?: Stored<CompoundDetail>;
+  overview?: Stored<ProfileOverview>;
+  analyses: Record<string, Record<string, Stored<AnalysisResponse>>>;
 }
 
-interface ValidationIssue {
-  loc?: unknown[];
-  msg?: string;
+interface GeneBundle {
+  overview?: Stored<ProfileOverview>;
+  analyses: Record<string, Record<string, Stored<AnalysisResponse>>>;
 }
 
-export function parseApiError(status: number, body: unknown): ApiError {
-  if (body && typeof body === "object") {
-    const record = body as Record<string, unknown>;
-    if (typeof record.error === "string" && typeof record.message === "string") {
-      const details = record.details && typeof record.details === "object" ? record.details : {};
-      return new ApiError(status, record.error, record.message, details as Record<string, unknown>);
-    }
-    if (Array.isArray(record.detail)) {
-      const issues = (record.detail as ValidationIssue[]).map((issue) => {
-        const field = (issue.loc ?? []).filter((part) => part !== "body").join(".");
-        return field ? `${field}: ${issue.msg ?? "invalid"}` : (issue.msg ?? "invalid");
-      });
-      return new ApiError(status, "validation_error", issues.join("; ") || "Invalid request.", { issues });
-    }
-    if (typeof record.detail === "string") {
-      return new ApiError(status, "http_error", record.detail);
-    }
+const NOT_AVAILABLE: Record<number, string> = {
+  404: "Not found in this dataset.",
+  422: "This query cannot be analysed (for example, its profile is missing).",
+  503: "This analysis needs data that is not part of this dataset.",
+};
+
+function unwrap<T>(value: Stored<T> | undefined, what: string): T {
+  if (value === undefined) throw new ApiError(404, "not_found", `${what} is not available.`);
+  if (value && typeof value === "object" && "error_status" in value) {
+    const status = (value as { error_status: number }).error_status;
+    throw new ApiError(status, "not_available", NOT_AVAILABLE[status] ?? `${what} is not available.`);
   }
-  return new ApiError(status, "http_error", `Request failed with status ${status}.`);
+  return value as T;
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
-  if (init?.body !== undefined) headers["Content-Type"] = "application/json";
+const compoundBundle = (id: string) => readJson<CompoundBundle>(`compounds/${safeName(id)}.json.gz`);
+const geneBundle = (id: string) => readJson<GeneBundle>(`genes/${safeName(id)}.json.gz`);
 
-  for (let attempt = 0; ; attempt++) {
-    const retriesLeft = attempt < retryPolicy.delaysMs.length;
-    let response: Response | null = null;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), retryPolicy.attemptTimeoutMs);
-    try {
-      response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers, signal: init?.signal ?? controller.signal });
-    } catch (error) {
-      if (init?.signal?.aborted) throw error;
-      response = null;
-    } finally {
-      clearTimeout(timer);
+async function analysis(
+  bundle: Promise<CompoundBundle | GeneBundle>,
+  kind: string,
+  params: Record<string, unknown>,
+): Promise<AnalysisResponse> {
+  let loaded: CompoundBundle | GeneBundle;
+  try {
+    loaded = await bundle;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      throw new ApiError(404, "not_found", "No profile for this query in the dataset.");
     }
-
-    if (response === null) {
-      if (retriesLeft) {
-        setApiWaking(true);
-        await sleep(retryPolicy.delaysMs[attempt]);
-        continue;
-      }
-      setApiWaking(false);
-      throw new ApiError(0, "network_error", "Cannot reach the API. It may be starting up; try again in a minute.");
-    }
-
-    const body: unknown = await response.json().catch(() => null);
-    // 429 too: the host throttles requests while it starts up.
-    const gateway =
-      response.status === 429 ||
-      response.status === 502 ||
-      response.status === 504 ||
-      // 500/503 without the API's own error body come from the proxy, not the API.
-      ((response.status === 500 || response.status === 503) && !isApiErrorBody(body));
-    if (gateway && retriesLeft) {
-      setApiWaking(true);
-      await sleep(retryPolicy.delaysMs[attempt]);
-      continue;
-    }
-    setApiWaking(false);
-    if (!response.ok) {
-      throw parseApiError(response.status, body);
-    }
-    return body as T;
+    throw error;
   }
+  const variants = loaded.analyses[kind];
+  const key = variantKey(params);
+  if (!variants || !(key in variants)) {
+    throw new ApiError(400, "not_precomputed", "This combination of parameters is not available on this site.", { key });
+  }
+  return unwrap(variants[key], "This analysis");
+}
+
+const contains = (value: unknown, needle: string) => String(value ?? "").toLowerCase().includes(needle);
+
+function paginate<T>(items: T[], limit = 50, offset = 0): Page<T> {
+  return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
+}
+
+export const api = {
+  health: async (): Promise<HealthResponse> => {
+    const meta = await readJson<Meta>("meta.json");
+    return {
+      status: "ok",
+      app_name: "vectora-bio",
+      version: meta.built,
+      environment: "static",
+      database: {
+        status: "ok",
+        dialect: "static data",
+        message: null,
+        compound_count: meta.counts.compounds,
+        genetic_perturbation_count: meta.counts.genetic,
+      },
+      datasets: meta.datasets,
+      features: { evaluation_runs: false },
+    };
+  },
+
+  listCompounds: async (params: {
+    search?: string | null;
+    moa?: string | null;
+    annotated?: boolean | null;
+    limit?: number;
+    offset?: number;
+  }): Promise<Page<Compound>> => {
+    let items = await readJson<Compound[]>("compounds.json.gz");
+    const search = params.search?.trim().toLowerCase();
+    if (search) items = items.filter((c) => contains(c.compound_id, search) || contains(c.compound_name, search));
+    const moa = params.moa?.trim().toLowerCase();
+    if (moa) items = items.filter((c) => contains(c.moa, moa));
+    if (params.annotated !== undefined && params.annotated !== null) {
+      items = items.filter((c) => Boolean(c.moa && String(c.moa).trim()) === params.annotated);
+    }
+    return paginate(items, params.limit, params.offset);
+  },
+
+  getCompound: async (id: string): Promise<CompoundDetail> =>
+    unwrap((await compoundBundle(id).catch(notFound("Compound"))).detail, "This compound"),
+
+  listGenes: async (params: {
+    search?: string | null;
+    perturbation_type?: string | null;
+    limit?: number;
+    offset?: number;
+  }): Promise<Page<GeneticPerturbation>> => {
+    let items = await readJson<GeneticPerturbation[]>("genes.json.gz");
+    const search = params.search?.trim().toLowerCase();
+    if (search) {
+      items = items.filter(
+        (g) => contains(g.gene_symbol, search) || contains(g.gene_id, search) || contains(g.perturbation_id, search),
+      );
+    }
+    if (params.perturbation_type) items = items.filter((g) => g.perturbation_type === params.perturbation_type);
+    return paginate(items, params.limit, params.offset);
+  },
+
+  getGene: async (id: string): Promise<GeneDetail> => {
+    const genes = await readJson<{ by_id: Record<string, GeneDetail>; by_symbol: Record<string, string> }>(
+      "gene-details.json.gz",
+    );
+    const found = genes.by_id[id] ?? genes.by_id[genes.by_symbol[id.trim().toLowerCase()] ?? ""];
+    if (!found) throw new ApiError(404, "not_found", `No gene ${id} in this dataset.`);
+    return found;
+  },
+
+  similarCompounds: (body: SimilarityRequest) =>
+    analysis(compoundBundle(body.compound_id), "similarity", {
+      top_k: body.top_k ?? PRESETS.similarity.top_k[0],
+      annotated_only: body.annotated_only ?? false,
+    }),
+
+  matchGenes: (body: TargetMatchRequest) =>
+    analysis(compoundBundle(body.compound_id), "targets_match", {
+      top_k: body.top_k ?? PRESETS.targets.top_k[0],
+      perturbation_types: body.perturbation_types ?? null,
+    }),
+
+  prioritizeTargets: (body: TargetPrioritizationRequest) =>
+    analysis(compoundBundle(body.compound_id), "targets_prioritize", {
+      top_k: body.top_k ?? PRESETS.targets.top_k[0],
+      perturbation_types: body.perturbation_types ?? null,
+      neighbor_weight: body.neighbor_weight ?? PRESETS.targets.neighbor_weight[0],
+    }),
+
+  inferMoa: (body: MoaInferenceRequest) =>
+    analysis(compoundBundle(body.compound_id), "moa", { top_k: body.top_k ?? PRESETS.moa.top_k[0] }),
+
+  searchRescue: (body: RescueSearchRequest) =>
+    analysis(geneBundle(body.perturbation_id ?? ""), "rescue", {
+      top_k: body.top_k ?? PRESETS.rescue.top_k[0],
+      exclude_stress_like: body.exclude_stress_like ?? false,
+    }),
+
+  listEvaluations: () => readJson<EvaluationListResponse>("evaluation.json.gz"),
+
+  runEvaluation: async (_body: EvaluationRunRequest): Promise<EvaluationRunResponse> => {
+    throw new ApiError(403, "feature_disabled", "Running benchmarks is not available on the public site.");
+  },
+
+  profileOverview: async (type: "compound" | "genetic", id: string): Promise<ProfileOverview> => {
+    const bundle = await (type === "compound" ? compoundBundle(id) : geneBundle(id)).catch(notFound("Profile"));
+    return unwrap(bundle.overview, "This profile");
+  },
+
+  compareProfiles,
+
+  listPlates: () => readJson<PlateSummary[]>("plates.json.gz"),
+
+  plateLayout: (plate: string) =>
+    readJson<PlateLayout>(`plates/${safeName(plate)}.json.gz`).catch((error: unknown) => {
+      throw error instanceof ApiError && error.status === 404
+        ? new ApiError(404, "not_found", `Plate ${plate} is not part of this dataset.`)
+        : error;
+    }),
+};
+
+function notFound(what: string) {
+  return (error: unknown): never => {
+    if (error instanceof ApiError && error.status === 404) {
+      throw new ApiError(404, "not_found", `${what} not found in this dataset.`);
+    }
+    throw error;
+  };
 }
 
 type QueryValue = string | number | boolean | null | undefined;
@@ -154,35 +240,6 @@ export function buildQuery(params: Record<string, QueryValue>): string {
   return query ? `?${query}` : "";
 }
 
-const post = <T>(path: string, body: unknown) => apiFetch<T>(path, { method: "POST", body: JSON.stringify(body) });
-
-export const api = {
-  health: () => apiFetch<HealthResponse>("/api/health"),
-  listCompounds: (params: Record<string, QueryValue>) => apiFetch<Page<Compound>>(`/api/compounds${buildQuery(params)}`),
-  getCompound: (id: string) => apiFetch<CompoundDetail>(`/api/compounds/${encodeURIComponent(id)}`),
-  listGenes: (params: Record<string, QueryValue>) =>
-    apiFetch<Page<GeneticPerturbation>>(`/api/genes${buildQuery(params)}`),
-  getGene: (id: string) => apiFetch<GeneDetail>(`/api/genes/${encodeURIComponent(id)}`),
-  similarCompounds: (body: SimilarityRequest) => post<AnalysisResponse>("/api/similarity/compounds", body),
-  matchGenes: (body: TargetMatchRequest) => post<AnalysisResponse>("/api/targets/match", body),
-  prioritizeTargets: (body: TargetPrioritizationRequest) => post<AnalysisResponse>("/api/targets/prioritize", body),
-  inferMoa: (body: MoaInferenceRequest) => post<AnalysisResponse>("/api/moa/infer", body),
-  searchRescue: (body: RescueSearchRequest) => post<AnalysisResponse>("/api/rescue/search", body),
-  listEvaluations: () => apiFetch<EvaluationListResponse>("/api/evaluation"),
-  runEvaluation: (body: EvaluationRunRequest) => post<EvaluationRunResponse>("/api/evaluation/run", body),
-  profileOverview: (type: "compound" | "genetic", id: string) =>
-    apiFetch<ProfileOverview>(`/api/profiles/${type}/${encodeURIComponent(id)}`),
-  compareProfiles: (params: {
-    first_type: string;
-    first_id: string;
-    second_type: string;
-    second_id: string;
-    subtract_controls?: boolean;
-  }) => apiFetch<ProfileComparison>(`/api/profiles/compare${buildQuery(params)}`),
-  listPlates: () => apiFetch<PlateSummary[]>("/api/plates"),
-  plateLayout: (plate: string) => apiFetch<PlateLayout>(`/api/plates/${encodeURIComponent(plate)}`),
-};
-
 export interface WellImageParams {
   plate: string;
   well: string;
@@ -194,9 +251,11 @@ export interface WellImageParams {
   grayscale?: boolean;
 }
 
-/** URL of one rendered microscopy field (PNG), for use in <img src>. */
+/** URL of one rendered microscopy field (PNG) from the image function, for use in <img src>. */
 export function wellImageUrl({ plate, well, field, channels, size = 540, ref, grayscale }: WellImageParams): string {
-  return `${API_BASE_URL}/api/images/${encodeURIComponent(plate)}/${encodeURIComponent(well)}${buildQuery({
+  return `/api/images${buildQuery({
+    plate,
+    well,
     field,
     channels: channels.join(","),
     size,

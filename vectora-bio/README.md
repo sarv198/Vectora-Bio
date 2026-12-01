@@ -133,7 +133,7 @@ npm test
 
 ## Public deployment
 
-Website on Vercel, API on Render, database on Neon: see [docs/deployment.md](docs/deployment.md).
+Vercel only, with no server or database: every analysis is precomputed by `scripts/export_static.py` and served as static files, comparisons run in the browser, and cell images are rendered on demand by a small Vercel Python Function. See [docs/deployment.md](docs/deployment.md).
 
 ## Docker (optional)
 

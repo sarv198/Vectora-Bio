@@ -8,7 +8,7 @@ import { formatScore, splitLabels, topPercent } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 import type { SimilarityAnnotations } from "@/lib/types";
 
-const TOP_K = 6;
+const TOP_K = 5; // a precomputed preset (lib/presets.json)
 
 /** The few nearest compounds for one compound context, with a link to the full search. */
 export function SimilarCompoundsPanel({

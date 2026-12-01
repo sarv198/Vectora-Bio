@@ -3,12 +3,12 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef } from "react";
 
-import { AnalysisPage, ContextFields, SHORT_CONTEXT } from "@/components/AnalysisPage";
+import { AnalysisPage, ChoiceField, countOptions } from "@/components/AnalysisPage";
 import { CompoundPicker } from "@/components/CompoundPicker";
 import { SimilarityResults } from "@/components/SimilarityResults";
-import { Checkbox, Field, LoadingState, TextInput } from "@/components/ui";
+import { Checkbox, Field, LoadingState } from "@/components/ui";
 import { api } from "@/lib/api";
-import { optionalNumber, optionalText } from "@/lib/format";
+import { PRESETS } from "@/lib/presets";
 import { useApiMutation } from "@/lib/hooks";
 import { readSession, useSessionState } from "@/lib/session";
 
@@ -17,23 +17,15 @@ function SimilarityView() {
   const params = useSearchParams();
   const linkedCompound = params.get("compound") ?? "";
   const [compoundId, setCompoundId] = useSessionState("similarity.query", linkedCompound);
-  const [context, setContext] = useSessionState("similarity.context", SHORT_CONTEXT);
+  const [topK, setTopK] = useSessionState("similarity.topK", PRESETS.similarity.top_k[0]);
   const [annotatedOnly, setAnnotatedOnly] = useSessionState("similarity.annotatedOnly", false);
-  const [minReplicate, setMinReplicate] = useSessionState("similarity.minReplicate", "");
   const { data, error, loading, run } = useApiMutation(api.similarCompounds, "similarity.result");
 
   const submit = (id = compoundId) => {
     if (!id) return;
     setCompoundId(id);
     router.replace(`/similarity?compound=${encodeURIComponent(id)}`, { scroll: false });
-    run({
-      compound_id: id,
-      cell_line: optionalText(context.cellLine),
-      timepoint: optionalNumber(context.timepoint),
-      top_k: optionalNumber(context.topK) ?? 5,
-      annotated_only: annotatedOnly,
-      min_replicate_cosine: optionalNumber(minReplicate),
-    });
+    run({ compound_id: id, top_k: topK, annotated_only: annotatedOnly });
   };
 
   // Arriving from a compound page (?compound=...) runs the search straight away.
@@ -67,23 +59,14 @@ function SimilarityView() {
       }
       parameters={
         <>
-          <ContextFields values={context} onChange={setContext} />
-          <Field label="Min. replicate agreement" hint="-1 to 1. Hides irreproducible compounds.">
-            <TextInput
-              type="number"
-              min={-1}
-              max={1}
-              step={0.05}
-              placeholder="None"
-              value={minReplicate}
-              onChange={(e) => setMinReplicate(e.target.value)}
+          <ChoiceField label="Results to show" value={topK} options={countOptions(PRESETS.similarity.top_k)} onChange={setTopK} />
+          <div className="pt-6">
+            <Checkbox
+              label="Only compounds with a known MoA"
+              checked={annotatedOnly}
+              onChange={(e) => setAnnotatedOnly(e.target.checked)}
             />
-          </Field>
-          <Checkbox
-            label="Only compounds with a known MoA"
-            checked={annotatedOnly}
-            onChange={(e) => setAnnotatedOnly(e.target.checked)}
-          />
+          </div>
         </>
       }
       method={

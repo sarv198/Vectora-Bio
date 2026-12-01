@@ -1,0 +1,16 @@
+{
+ "bucket_url": "https://cellpainting-gallery.s3.amazonaws.com",
+ "plates": {
+  "BR00116996": "BR00116996__2020-11-09T15_32_10-Measurement3",
+  "BR00116997": "BR00116997__2020-11-06T09_19_16-Measurement1",
+  "BR00116998": "BR00116998__2020-11-06T20_06_24-Measurement1",
+  "BR00116999": "BR00116999__2020-11-06T21_45_58-Measurement1",
+  "BR00117010": "BR00117010__2020-11-08T18_18_00-Measurement1",
+  "BR00117011": "BR00117011__2020-11-08T19_57_47-Measurement1",
+  "BR00117012": "BR00117012__2020-11-08T14_58_34-Measurement1",
+  "BR00117013": "BR00117013__2020-11-08T16_38_19-Measurement1",
+  "BR00117022": "BR00117022__2020-11-05T14_43_33-Measurement1",
+  "BR00117023": "BR00117023__2020-11-05T16_32_08-Measurement1"
+ },
+ "prefix": "cpg0000-jump-pilot/source_4/images/2020_11_04_CPJUMP1/images/"
+}

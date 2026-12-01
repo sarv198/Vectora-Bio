@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 
-import { ApiError, api, buildQuery, parseApiError, retryPolicy } from "@/lib/api";
-import { isApiWaking } from "@/lib/apiStatus";
-import { createLimiter } from "@/lib/limiter";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError, api, buildQuery, parseApiError, wellImageUrl } from "@/lib/api";
 import { formatSigned, optionalNumber, splitLabels, topPercent } from "@/lib/format";
+import { createLimiter } from "@/lib/limiter";
+import { PRESETS, variantKey } from "@/lib/presets";
+import { clearDataCache, safeName } from "@/lib/staticData";
+import type { ProfileComparison } from "@/lib/types";
 
 describe("parseApiError", () => {
   it("reads the backend error envelope", () => {
@@ -30,81 +35,131 @@ describe("parseApiError", () => {
   });
 });
 
-describe("buildQuery", () => {
+describe("buildQuery and image URLs", () => {
   it("drops empty values", () => {
     expect(buildQuery({ search: "abc", cell_line: "", timepoint: null, limit: 25 })).toBe("?search=abc&limit=25");
     expect(buildQuery({})).toBe("");
   });
+
+  it("points images at the image function", () => {
+    expect(wellImageUrl({ plate: "P1", well: "A01", field: 5, channels: ["DNA", "ER"] })).toBe(
+      "/api/images?plate=P1&well=A01&field=5&channels=DNA%2CER&size=540",
+    );
+  });
 });
 
-describe("api client", () => {
-  const defaults = [...retryPolicy.delaysMs];
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    retryPolicy.delaysMs = [...defaults];
-  });
-
-  it("retries gateway errors while the host wakes, then succeeds", async () => {
-    retryPolicy.delaysMs = [0, 0, 0, 0];
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }))
-      .mockResolvedValueOnce(new Response("", { status: 503 }))
-      .mockResolvedValueOnce(new Response("Too Many Requests", { status: 429 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    await expect(api.health()).resolves.toMatchObject({ status: "ok" });
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(isApiWaking()).toBe(false);
-  });
-
-  it("does not retry the API's own errors", async () => {
-    retryPolicy.delaysMs = [0, 0, 0];
-    const body = { error: "data_not_loaded", message: "Load the data.", details: {} };
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status: 503 }));
-    vi.stubGlobal("fetch", fetchMock);
-    await expect(api.health()).rejects.toMatchObject({ status: 503, code: "data_not_loaded" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends GET requests without a JSON content type (no CORS preflight)", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify([]), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    await api.listPlates();
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("/api/plates");
-    expect((init.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
-  });
-
-  it("throws ApiError with the parsed body on non-2xx", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ error: "not_found", message: "nope", details: {} }), { status: 404 })),
+describe("presets", () => {
+  it("builds the same keys as the export script", () => {
+    expect(variantKey({ top_k: 5, perturbation_types: null, neighbor_weight: 2 })).toBe(
+      "neighbor_weight=2|perturbation_types=all|top_k=5",
     );
-    await expect(api.getCompound("X")).rejects.toMatchObject({ status: 404, code: "not_found" });
+    expect(variantKey({ annotated_only: true, top_k: 10 })).toBe("annotated_only=1|top_k=10");
+    expect(variantKey({ perturbation_types: ["crispr"], top_k: 5 })).toBe("perturbation_types=crispr|top_k=5");
+    expect(safeName("BRD-K68164687-001-01-6")).toBe("BRD-K68164687-001-01-6");
+    expect(safeName("a/b c")).toBe("a_b_c");
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// The exported data itself (frontend/public/data, written by scripts/export_static.py).
+// ---------------------------------------------------------------------------------------
+
+const DATA = path.resolve(__dirname, "../public/data");
+const haveData = existsSync(path.join(DATA, "meta.json"));
+
+function serveDataFromDisk() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const file = path.join(DATA, decodeURIComponent(url.replace(/^\/data\//, "")));
+      if (!existsSync(file)) return new Response("not found", { status: 404 });
+      return new Response(readFileSync(file));
+    }),
+  );
+}
+
+const combos = (spec: Record<string, unknown[]>) =>
+  Object.entries(spec).reduce<Record<string, unknown>[]>(
+    (acc, [key, values]) => acc.flatMap((partial) => values.map((value) => ({ ...partial, [key]: value }))),
+    [{}],
+  );
+
+describe.skipIf(!haveData)("static data", () => {
+  beforeEach(() => {
+    clearDataCache();
+    serveDataFromDisk();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reports the dataset", async () => {
+    const health = await api.health();
+    expect(health.database.compound_count).toBe(306);
+    expect(health.database.genetic_perturbation_count).toBe(465);
+    expect(health.features?.evaluation_runs).toBe(false);
   });
 
-  it("reports network failures once retries run out", async () => {
-    retryPolicy.delaysMs = [0];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new TypeError("fetch failed");
-      }),
+  it("searches compounds and genes like the API did", async () => {
+    const all = await api.listCompounds({ limit: 500 });
+    expect(all.total).toBe(306);
+    const found = await api.listCompounds({ search: "epothilone", limit: 5 });
+    expect(found.items.map((c) => c.compound_name)).toContain("epothilone-b");
+    const unannotated = await api.listCompounds({ annotated: false, limit: 500 });
+    expect(unannotated.items.every((c) => !c.moa)).toBe(true);
+    const genes = await api.listGenes({ search: "tubb", limit: 20 });
+    expect(genes.items.length).toBeGreaterThan(0);
+  });
+
+  it("has every preset the Parameters panels offer", async () => {
+    const compound = (await api.listCompounds({ limit: 1 })).items[0].compound_id;
+    const bundle = JSON.parse(
+      new TextDecoder().decode(
+        await new Response(
+          new Blob([readFileSync(path.join(DATA, "compounds", `${safeName(compound)}.json.gz`))])
+            .stream()
+            .pipeThrough(new DecompressionStream("gzip")),
+        ).arrayBuffer(),
+      ),
     );
-    const error = await api.health().catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).code).toBe("network_error");
+    for (const params of combos(PRESETS.similarity)) {
+      expect(bundle.analyses.similarity).toHaveProperty([variantKey(params)]);
+    }
+    for (const params of combos(PRESETS.targets)) {
+      expect(bundle.analyses.targets_prioritize).toHaveProperty([variantKey(params)]);
+    }
+    for (const params of combos(PRESETS.moa)) {
+      expect(bundle.analyses.moa).toHaveProperty([variantKey(params)]);
+    }
   });
 
-  it("posts JSON bodies", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ predictions: [] }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    await api.similarCompounds({ compound_id: "C1", top_k: 5 });
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toMatch(/\/api\/similarity\/compounds$/);
-    expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body as string)).toEqual({ compound_id: "C1", top_k: 5 });
+  it("answers analyses at the presets and refuses other combinations", async () => {
+    const id = "BRD-K68164687-001-01-6";
+    const defaults = await api.similarCompounds({ compound_id: id });
+    expect(defaults.predictions).toHaveLength(5);
+    const ten = await api.similarCompounds({ compound_id: id, top_k: 10 });
+    expect(ten.predictions).toHaveLength(10);
+    const targets = await api.prioritizeTargets({ compound_id: id, top_k: 5, neighbor_weight: 2, n_neighbors: 10 });
+    expect(targets.predictions[0].candidate_name).toBe("TUBB");
+    await expect(api.similarCompounds({ compound_id: id, top_k: 6 })).rejects.toMatchObject({ code: "not_precomputed" });
+    await expect(api.similarCompounds({ compound_id: "NOPE" })).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("compares profiles in the browser exactly like the API", async () => {
+    const checks = JSON.parse(readFileSync(path.join(DATA, "compare-check.json"), "utf8")) as {
+      params: Parameters<typeof api.compareProfiles>[0];
+      expected: ProfileComparison;
+    }[];
+    expect(checks.length).toBeGreaterThan(5);
+    for (const { params, expected } of checks) {
+      const actual = await api.compareProfiles(params);
+      expect(actual.cosine).toBeCloseTo(expected.cosine, 5);
+      const byCell = new Map(actual.cells.map((c) => [`${c.compartment}/${c.channel}`, c]));
+      expect(byCell.size).toBe(expected.cells.length);
+      for (const cell of expected.cells) {
+        const mine = byCell.get(`${cell.compartment}/${cell.channel}`);
+        expect(mine?.n_features).toBe(cell.n_features);
+        expect(mine?.cosine).toBeCloseTo(cell.cosine, 5);
+      }
+    }
   });
 });
 

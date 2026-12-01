@@ -3,20 +3,21 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef } from "react";
 
-import { AnalysisPage, ContextFields, SHORT_CONTEXT } from "@/components/AnalysisPage";
+import { AnalysisPage, ChoiceField, countOptions } from "@/components/AnalysisPage";
 import { CompoundPicker } from "@/components/CompoundPicker";
 import { TargetResults } from "@/components/TargetResults";
-import { Checkbox, Field, LoadingState, TextInput } from "@/components/ui";
+import { Checkbox, Field, LoadingState } from "@/components/ui";
 import { api } from "@/lib/api";
-import { optionalNumber, optionalText } from "@/lib/format";
+import { PRESETS } from "@/lib/presets";
 import { useApiMutation } from "@/lib/hooks";
 import { readSession, useSessionState } from "@/lib/session";
 import type { GeneticPerturbationType } from "@/lib/types";
 
-const TYPES: { value: GeneticPerturbationType; label: string }[] = [
-  { value: "crispr", label: "CRISPR knockout" },
-  { value: "orf", label: "ORF overexpression" },
-  { value: "sirna", label: "siRNA" },
+type Reagents = "all" | GeneticPerturbationType;
+const REAGENTS: { value: Reagents; label: string }[] = [
+  { value: "all", label: "CRISPR and ORF" },
+  { value: "crispr", label: "CRISPR knockouts only" },
+  { value: "orf", label: "ORF overexpressions only" },
 ];
 
 function TargetsView() {
@@ -24,17 +25,12 @@ function TargetsView() {
   const params = useSearchParams();
   const linkedCompound = params.get("compound") ?? "";
   const [compoundId, setCompoundId] = useSessionState("targets.query", linkedCompound);
-  const [context, setContext] = useSessionState("targets.context", SHORT_CONTEXT);
-  const [geneticTimepoint, setGeneticTimepoint] = useSessionState("targets.geneticTimepoint", "");
-  const [types, setTypes] = useSessionState<GeneticPerturbationType[]>("targets.types", []);
-  const [absolute, setAbsolute] = useSessionState("targets.absolute", true);
-  const [neighborWeight, setNeighborWeight] = useSessionState("targets.neighborWeight", "2");
-  const [neighbors, setNeighbors] = useSessionState("targets.neighbors", "10");
+  const [topK, setTopK] = useSessionState("targets.topK", PRESETS.targets.top_k[0]);
+  const [reagents, setReagents] = useSessionState<Reagents>("targets.reagents", "all");
+  const [useNeighbors, setUseNeighbors] = useSessionState("targets.useNeighbors", true);
   const prioritized = useApiMutation(api.prioritizeTargets, "targets.prioritized");
   const matched = useApiMutation(api.matchGenes, "targets.matched");
 
-  const toggleType = (value: GeneticPerturbationType) =>
-    setTypes((current) => (current.includes(value) ? current.filter((t) => t !== value) : [...current, value]));
 
   const submit = (id = compoundId) => {
     if (!id) return;
@@ -42,18 +38,11 @@ function TargetsView() {
     router.replace(`/targets?compound=${encodeURIComponent(id)}`, { scroll: false });
     const shared = {
       compound_id: id,
-      cell_line: optionalText(context.cellLine),
-      timepoint: optionalNumber(context.timepoint),
-      genetic_timepoint: optionalNumber(geneticTimepoint),
-      perturbation_types: types.length ? types : null,
-      use_absolute_similarity: absolute,
-      top_k: optionalNumber(context.topK) ?? 5,
+      perturbation_types: reagents === "all" ? null : [reagents],
+      use_absolute_similarity: true,
+      top_k: topK,
     };
-    void prioritized.run({
-      ...shared,
-      neighbor_weight: optionalNumber(neighborWeight) ?? 2,
-      n_neighbors: optionalNumber(neighbors) ?? 10,
-    });
+    void prioritized.run({ ...shared, neighbor_weight: useNeighbors ? 2 : 0, n_neighbors: 10 });
     void matched.run(shared);
   };
 
@@ -89,44 +78,16 @@ function TargetsView() {
       }
       parameters={
         <>
-          <Field
-            label="Weight of similar compounds"
-            hint="0 = phenotype only, best for novel chemistry."
-          >
-            <TextInput type="number" min={0} step={0.5} value={neighborWeight} onChange={(e) => setNeighborWeight(e.target.value)} />
-          </Field>
-          <Field label="Similar compounds considered">
-            <TextInput type="number" min={1} max={100} value={neighbors} onChange={(e) => setNeighbors(e.target.value)} />
-          </Field>
-          <ContextFields values={context} onChange={setContext} />
-          <Field label="Genetic timepoint (h)">
-            <TextInput
-              type="number"
-              min={0}
-              step="any"
-              placeholder="Any"
-              value={geneticTimepoint}
-              onChange={(e) => setGeneticTimepoint(e.target.value)}
+          <ChoiceField label="Genes to show" value={topK} options={countOptions(PRESETS.targets.top_k)} onChange={setTopK} />
+          <ChoiceField label="Reagent types" value={reagents} options={REAGENTS} onChange={setReagents} />
+          <div className="pt-6">
+            <Checkbox
+              label="Use similar compounds' known targets"
+              hint="Off = phenotype only, best for novel chemistry."
+              checked={useNeighbors}
+              onChange={(e) => setUseNeighbors(e.target.checked)}
             />
-          </Field>
-          <fieldset className="space-y-1.5">
-            <legend className="mb-1.5 text-[12.5px] font-medium text-ink-2">Reagent types</legend>
-            {TYPES.map((type) => (
-              <Checkbox
-                key={type.value}
-                label={type.label}
-                checked={types.includes(type.value)}
-                onChange={() => toggleType(type.value)}
-              />
-            ))}
-            <p className="text-[12px] text-ink-3">None = all.</p>
-          </fieldset>
-          <Checkbox
-            label="Match by absolute similarity"
-            hint="Counts strongly opposite profiles as matches too."
-            checked={absolute}
-            onChange={(e) => setAbsolute(e.target.checked)}
-          />
+          </div>
         </>
       }
       method={

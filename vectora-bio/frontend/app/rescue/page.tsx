@@ -3,12 +3,12 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef } from "react";
 
-import { AnalysisPage, ContextFields, DEFAULT_CONTEXT } from "@/components/AnalysisPage";
+import { AnalysisPage, ChoiceField, countOptions } from "@/components/AnalysisPage";
 import { PerturbationPicker } from "@/components/PerturbationPicker";
 import { RescueResults } from "@/components/RescueResults";
-import { Checkbox, Field, LoadingState, TextInput } from "@/components/ui";
+import { Checkbox, Field, LoadingState } from "@/components/ui";
 import { api } from "@/lib/api";
-import { optionalNumber, optionalText } from "@/lib/format";
+import { PRESETS } from "@/lib/presets";
 import { useApiMutation } from "@/lib/hooks";
 import { readSession, useSessionState } from "@/lib/session";
 
@@ -17,10 +17,7 @@ function RescueView() {
   const params = useSearchParams();
   const linked = params.get("perturbation") ?? "";
   const [perturbationId, setPerturbationId] = useSessionState("rescue.query", linked);
-  const [context, setContext] = useSessionState("rescue.context", DEFAULT_CONTEXT);
-  const [subtractControls, setSubtractControls] = useSessionState("rescue.subtractControls", true);
-  const [excludeWeak, setExcludeWeak] = useSessionState("rescue.excludeWeak", true);
-  const [minStrength, setMinStrength] = useSessionState("rescue.minStrength", "95");
+  const [topK, setTopK] = useSessionState("rescue.topK", PRESETS.rescue.top_k[0]);
   const [excludeStress, setExcludeStress] = useSessionState("rescue.excludeStress", false);
   const { data, error, loading, run } = useApiMutation(api.searchRescue, "rescue.result");
 
@@ -30,13 +27,11 @@ function RescueView() {
     router.replace(`/rescue?perturbation=${encodeURIComponent(id)}`, { scroll: false });
     void run({
       perturbation_id: id,
-      cell_line: optionalText(context.cellLine),
-      timepoint: optionalNumber(context.timepoint),
-      subtract_matched_controls: subtractControls,
-      exclude_weak_responses: excludeWeak,
-      min_response_percentile: Math.min(1, Math.max(0, (optionalNumber(minStrength) ?? 95) / 100)),
+      subtract_matched_controls: true,
+      exclude_weak_responses: true,
+      min_response_percentile: 0.95,
       exclude_stress_like: excludeStress,
-      top_k: optionalNumber(context.topK) ?? 5,
+      top_k: topK,
     });
   };
 
@@ -70,19 +65,8 @@ function RescueView() {
       }
       parameters={
         <>
-          <ContextFields values={context} onChange={setContext} />
-          {excludeWeak && (
-            <Field label="Min. response strength (%)" hint="95 = stronger than 95% of controls.">
-              <TextInput type="number" min={0} max={100} value={minStrength} onChange={(e) => setMinStrength(e.target.value)} />
-            </Field>
-          )}
-          <div className="space-y-2">
-            <Checkbox
-              label="Subtract matched controls"
-              checked={subtractControls}
-              onChange={(e) => setSubtractControls(e.target.checked)}
-            />
-            <Checkbox label="Exclude weak responses" checked={excludeWeak} onChange={(e) => setExcludeWeak(e.target.checked)} />
+          <ChoiceField label="Results to show" value={topK} options={countOptions(PRESETS.rescue.top_k)} onChange={setTopK} />
+          <div className="pt-6">
             <Checkbox
               label="Exclude cell-loss and stress-like compounds"
               checked={excludeStress}

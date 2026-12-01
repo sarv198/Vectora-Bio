@@ -5,53 +5,47 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { ApiErrorNotice } from "@/components/ApiErrorNotice";
 import { PredictionResults } from "@/components/PredictionResults";
-import { Button, DisclosureButton, EmptyState, Field, LoadingState, PageHeader, Panel, TextInput } from "@/components/ui";
+import { Button, DisclosureButton, EmptyState, Field, LoadingState, PageHeader, Panel, Select } from "@/components/ui";
 import type { ApiError } from "@/lib/api";
 import type { AnalysisResponse } from "@/lib/types";
 
-export interface ContextValues {
-  cellLine: string;
-  timepoint: string;
-  topK: string;
-}
-
-/** Every analysis lists its top 5 unless more are asked for in Parameters. */
-export const DEFAULT_CONTEXT: ContextValues = { cellLine: "", timepoint: "", topK: "5" };
-
-/** Kept for the pages that import it; identical to DEFAULT_CONTEXT. */
-export const SHORT_CONTEXT: ContextValues = DEFAULT_CONTEXT;
-
-/** Cell line / timepoint / result count, shared by every analysis's parameters. */
-export function ContextFields({
-  values,
+/**
+ * A parameter limited to the presets the site precomputes (lib/presets.json). Every choice the
+ * panel offers has an answer ready, so changing it is instant.
+ */
+export function ChoiceField<T extends string | number>({
+  label,
+  hint,
+  value,
+  options,
   onChange,
-  topKLabel = "Results to show",
 }: {
-  values: ContextValues;
-  onChange: (values: ContextValues) => void;
-  topKLabel?: string;
+  label: string;
+  hint?: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
 }) {
   return (
-    <>
-      <Field label={topKLabel}>
-        <TextInput type="number" min={1} max={500} value={values.topK} onChange={(e) => onChange({ ...values, topK: e.target.value })} />
-      </Field>
-      <Field label="Cell line">
-        <TextInput value={values.cellLine} onChange={(e) => onChange({ ...values, cellLine: e.target.value })} placeholder="Any" />
-      </Field>
-      <Field label="Timepoint (h)">
-        <TextInput
-          type="number"
-          min={0}
-          step="any"
-          placeholder="Any"
-          value={values.timepoint}
-          onChange={(e) => onChange({ ...values, timepoint: e.target.value })}
-        />
-      </Field>
-    </>
+    <Field label={label} hint={hint}>
+      <Select
+        value={String(value)}
+        onChange={(e) => {
+          const chosen = options.find((o) => String(o.value) === e.target.value);
+          if (chosen) onChange(chosen.value);
+        }}
+      >
+        {options.map((o) => (
+          <option key={String(o.value)} value={String(o.value)}>
+            {o.label}
+          </option>
+        ))}
+      </Select>
+    </Field>
   );
 }
+
+export const countOptions = (values: number[]) => values.map((value) => ({ value, label: String(value) }));
 
 /**
  * Analytical workspace: a query bar (primary input and run action), optional parameters and

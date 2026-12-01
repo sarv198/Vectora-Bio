@@ -1,0 +1,19 @@
+{
+  "_comment": "Parameter presets precomputed by scripts/export_static.py and offered in each analysis's Parameters panel. The first value of each list is the default. Read by both the export script (Python) and the site (lib/presets.ts); change them together and re-run the export.",
+  "similarity": {
+    "top_k": [5, 10, 20],
+    "annotated_only": [false, true]
+  },
+  "targets": {
+    "top_k": [5, 10],
+    "perturbation_types": [null, ["crispr"], ["orf"]],
+    "neighbor_weight": [2, 0]
+  },
+  "moa": {
+    "top_k": [5, 10]
+  },
+  "rescue": {
+    "top_k": [5, 10, 20],
+    "exclude_stress_like": [false, true]
+  }
+}

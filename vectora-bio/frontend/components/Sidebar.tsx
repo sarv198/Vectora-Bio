@@ -7,7 +7,6 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { Dots } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatCount } from "@/lib/format";
-import { useApiWaking } from "@/lib/apiStatus";
 import { useApiQuery } from "@/lib/hooks";
 
 interface NavItem {
@@ -56,23 +55,14 @@ function ConnectionStatus() {
   const profiles = data?.datasets.filter((d) => d.available) ?? [];
   const n = profiles.reduce((sum, d) => sum + (d.n_rows ?? 0), 0);
   const dbOk = data?.database.status === "ok";
-  const waking = useApiWaking();
-  const tone = error
-    ? "bg-danger"
-    : !data
-      ? waking
-        ? "bg-warn animate-pulse"
-        : "bg-sidebar-ink-2"
-      : dbOk && profiles.length
-        ? "bg-ok"
-        : "bg-warn";
+  const tone = error ? "bg-danger" : !data ? "bg-sidebar-ink-2" : dbOk && profiles.length ? "bg-ok" : "bg-warn";
   const text = error ? (
     "API not reachable"
   ) : !data ? (
-    waking ? "Waking the server" : "Connecting"
+    "Loading"
   ) : (
     <>
-      {dbOk ? "Connected" : "Database unavailable"}
+      {dbOk ? "Ready" : "Data unavailable"}
       <Dots />
       {formatCount(n)} profiles
     </>

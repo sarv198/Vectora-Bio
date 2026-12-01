@@ -3,12 +3,12 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef } from "react";
 
-import { AnalysisPage, ContextFields, DEFAULT_CONTEXT } from "@/components/AnalysisPage";
+import { AnalysisPage, ChoiceField, countOptions } from "@/components/AnalysisPage";
 import { CompoundPicker } from "@/components/CompoundPicker";
 import { MoaResults } from "@/components/MoaResults";
-import { Field, LoadingState, Select, TextInput } from "@/components/ui";
+import { Field, LoadingState, Select } from "@/components/ui";
 import { api } from "@/lib/api";
-import { optionalNumber, optionalText } from "@/lib/format";
+import { PRESETS } from "@/lib/presets";
 import { useApiMutation, useApiQuery } from "@/lib/hooks";
 import { readSession, useSessionState } from "@/lib/session";
 
@@ -36,21 +36,14 @@ function MoaView() {
   const params = useSearchParams();
   const linkedCompound = params.get("compound") ?? "";
   const [compoundId, setCompoundId] = useSessionState("moa.query", linkedCompound);
-  const [context, setContext] = useSessionState("moa.context", DEFAULT_CONTEXT);
-  const [neighbors, setNeighbors] = useSessionState("moa.neighbors", "10");
+  const [topK, setTopK] = useSessionState("moa.topK", PRESETS.moa.top_k[0]);
   const { data, error, loading, run } = useApiMutation(api.inferMoa, "moa.result");
 
   const submit = (id = compoundId) => {
     if (!id) return;
     setCompoundId(id);
     router.replace(`/moa?compound=${encodeURIComponent(id)}`, { scroll: false });
-    void run({
-      compound_id: id,
-      cell_line: optionalText(context.cellLine),
-      timepoint: optionalNumber(context.timepoint),
-      n_neighbors: optionalNumber(neighbors) ?? 10,
-      top_k: optionalNumber(context.topK) ?? 5,
-    });
+    void run({ compound_id: id, n_neighbors: 10, top_k: topK });
   };
 
 
@@ -86,12 +79,7 @@ function MoaView() {
         </div>
       }
       parameters={
-        <>
-          <Field label="Neighbours that vote">
-            <TextInput type="number" min={1} max={100} value={neighbors} onChange={(e) => setNeighbors(e.target.value)} />
-          </Field>
-          <ContextFields values={context} onChange={setContext} topKLabel="Mechanisms to show" />
-        </>
+        <ChoiceField label="Mechanisms to show" value={topK} options={countOptions(PRESETS.moa.top_k)} onChange={setTopK} />
       }
       method={
         <>

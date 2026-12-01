@@ -4,14 +4,36 @@
     {
       "name": "api",
       "runtimeExecutable": "vectora-bio/backend/.venv/Scripts/python.exe",
-      "runtimeArgs": ["-m", "uvicorn", "app.main:app", "--app-dir", "vectora-bio/backend", "--port", "8000"],
+      "runtimeArgs": [
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--app-dir",
+        "vectora-bio/backend",
+        "--port",
+        "8000"
+      ],
       "port": 8000
     },
     {
       "name": "web",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "vectora-bio/frontend", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "vectora-bio/frontend",
+        "run",
+        "dev"
+      ],
       "port": 3000
+    },
+    {
+      "name": "images",
+      "runtimeExecutable": "vectora-bio/backend/.venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "vectora-bio/frontend/scripts/serve_images.py",
+        "5328"
+      ],
+      "port": 5328
     }
   ]
 }

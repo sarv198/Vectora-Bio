@@ -295,7 +295,10 @@ export default function EvaluationPage() {
       />
 
       {!runsEnabled ? (
-        <Notice>Showing saved benchmark results. New runs are disabled on this server.</Notice>
+        <Notice>
+          Saved benchmark results (5-fold, seed 0). To re-run them, use the backend locally:{" "}
+          <code className="font-mono text-[12px]">python -m app.pipeline.evaluate</code>.
+        </Notice>
       ) : (
       <Panel>
         <div className="flex flex-wrap items-end gap-x-6 gap-y-4 p-4">
